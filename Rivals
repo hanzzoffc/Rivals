@@ -1,0 +1,1069 @@
+-- Disrupt Mobile v1.0 - Mobile-Friendly ESP & Aimbot
+-- Dioptimalkan untuk perangkat touchscreen
+
+local players_service = game:GetService("Players")
+local run_service = game:GetService("RunService")
+local user_input_service = game:GetService("UserInputService")
+local gui_service = game:GetService("GuiService")
+local touch_service = game:GetService("TouchInputService")
+local http_service = game:GetService("HttpService")
+local tween_service = game:GetService("TweenService")
+
+-- Variabel konfigurasi
+local visuals_enabled = false
+local show_boxes_enabled = false
+local show_tracers_enabled = false
+local show_names_enabled = false
+local show_skeleton_enabled = false
+local show_view_line_enabled = false
+
+local aimbot_enabled = false
+local aimbot_fov_size = 50
+local aimbot_aim_part = "Head"
+local aimbot_smoothness = 0
+local show_fov = false
+local aimbot_keybind = "Touch"
+local aimbot_smoothness_enabled = false
+local aimbot_prediction_enabled = false
+local aimbot_prediction_strength_x = 0
+local aimbot_prediction_strength_y = 0
+local aimbot_sticky_aim_enabled = false
+
+local speed_modifier_enabled = false
+local speed_multiplier = 0.1
+
+local teleporting = false
+local tp_behind_offset = 4
+local tp_behind_height = 0
+
+local config_file_path = "disrupt_mobile_config.json"
+local visual_elements = {}
+local locked_target = nil
+local selected_player = nil
+
+-- Fungsi utility untuk mobile
+function is_mobile()
+    return user_input_service.TouchEnabled and not user_input_service.MouseEnabled and not user_input_service.KeyboardEnabled
+end
+
+-- Fungsi untuk mendapatkan posisi sentuhan relatif
+function get_touch_position(touch_pos)
+    local viewport_size = workspace.CurrentCamera.ViewportSize
+    return Vector2.new(touch_pos.X, touch_pos.Y)
+end
+
+-- Fungsi untuk mendapatkan posisi tengah layar
+function get_screen_center()
+    local viewport_size = workspace.CurrentCamera.ViewportSize
+    return Vector2.new(viewport_size.X / 2, viewport_size.Y / 2)
+end
+
+-- Inisialisasi visual elements untuk setiap player
+function init_visuals(player)
+    if visual_elements[player] then
+        return
+    end
+
+    local box = Drawing.new("Square")
+    box.Visible = false
+    box.Color = Color3.fromRGB(255, 255, 255)
+    box.Thickness = 1
+    box.Filled = false
+
+    local tracer = Drawing.new("Line")
+    tracer.Visible = false
+    tracer.Color = Color3.fromRGB(255, 255, 255)
+    tracer.Thickness = 1
+
+    local name_label = Drawing.new("Text")
+    name_label.Visible = false
+    name_label.Color = Color3.fromRGB(255, 255, 255)
+    name_label.Size = 16
+    name_label.Center = true
+    name_label.Outline = true
+    name_label.Text = player.Name
+
+    local skeleton_lines = {}
+    for i = 1, 5 do
+        local line = Drawing.new("Line")
+        line.Visible = false
+        line.Color = Color3.fromRGB(255, 255, 255)
+        line.Thickness = 1
+        table.insert(skeleton_lines, line)
+    end
+
+    local view_line = Drawing.new("Line")
+    view_line.Visible = false
+    view_line.Color = Color3.fromRGB(255, 0, 0)
+    view_line.Thickness = 1
+
+    visual_elements[player] = {
+        box = box,
+        tracer = tracer,
+        name = name_label,
+        skeleton_lines = skeleton_lines,
+        view_line = view_line
+    }
+
+    local function update_visuals()
+        if not player or not player.Character then
+            box.Visible = false
+            tracer.Visible = false
+            name_label.Visible = false
+            for _, line in pairs(skeleton_lines) do
+                line.Visible = false
+            end
+            view_line.Visible = false
+            return
+        end
+
+        local humanoid_root_part = player.Character:FindFirstChild("HumanoidRootPart")
+        if not humanoid_root_part then
+            box.Visible = false
+            tracer.Visible = false
+            name_label.Visible = false
+            for _, line in pairs(skeleton_lines) do
+                line.Visible = false
+            end
+            view_line.Visible = false
+            return
+        end
+
+        if not visuals_enabled then
+            box.Visible = false
+            tracer.Visible = false
+            name_label.Visible = false
+            for _, line in pairs(skeleton_lines) do
+                line.Visible = false
+            end
+            view_line.Visible = false
+            return
+        end
+
+        local hrp_position, on_screen = workspace.CurrentCamera:WorldToViewportPoint(humanoid_root_part.Position)
+        if on_screen then
+            local top = workspace.CurrentCamera:WorldToViewportPoint(humanoid_root_part.Position + Vector3.new(0, 3, 0))
+            local bottom = workspace.CurrentCamera:WorldToViewportPoint(humanoid_root_part.Position - Vector3.new(0, 3, 0))
+            local size = Vector2.new(math.abs(top.X - bottom.X) * 1.5, math.abs(top.Y - bottom.Y) * 1.5)
+
+            if show_boxes_enabled then
+                box.Size = size
+                box.Position = Vector2.new(hrp_position.X - size.X / 2, hrp_position.Y - size.Y / 2)
+                box.Visible = true
+            else
+                box.Visible = false
+            end
+
+            if show_tracers_enabled then
+                tracer.From = Vector2.new(workspace.CurrentCamera.ViewportSize.X / 2, workspace.CurrentCamera.ViewportSize.Y)
+                tracer.To = Vector2.new(hrp_position.X, hrp_position.Y)
+                tracer.Visible = true
+            else
+                tracer.Visible = false
+            end
+
+            if show_names_enabled then
+                name_label.Position = Vector2.new(hrp_position.X, hrp_position.Y - size.Y / 2 - 20)
+                name_label.Visible = true
+            else
+                name_label.Visible = false
+            end
+
+            if show_view_line_enabled and player.Character:FindFirstChild("Head") then
+                local head = player.Character:FindFirstChild("Head")
+                local head_pos = workspace.CurrentCamera:WorldToViewportPoint(head.Position)
+                local forward_vector = player.Character.HumanoidRootPart.CFrame.LookVector * 2
+                local view_point = head.Position + forward_vector
+                local view_pos = workspace.CurrentCamera:WorldToViewportPoint(view_point)
+
+                view_line.From = Vector2.new(head_pos.X, head_pos.Y)
+                view_line.To = Vector2.new(view_pos.X, view_pos.Y)
+                view_line.Visible = true
+            else
+                view_line.Visible = false
+            end
+
+            if show_skeleton_enabled and player.Character then
+                local parts = {
+                    head = player.Character:FindFirstChild("Head"),
+                    left_arm = player.Character:FindFirstChild("LeftUpperArm"),
+                    right_arm = player.Character:FindFirstChild("RightUpperArm"),
+                    left_leg = player.Character:FindFirstChild("LeftUpperLeg"),
+                    right_leg = player.Character:FindFirstChild("RightUpperLeg"),
+                    torso = player.Character:FindFirstChild("Torso") or player.Character:FindFirstChild("UpperTorso")
+                }
+
+                if parts.head and parts.torso then
+                    local head_pos = workspace.CurrentCamera:WorldToViewportPoint(parts.head.Position)
+                    local torso_pos = workspace.CurrentCamera:WorldToViewportPoint(parts.torso.Position)
+
+                    skeleton_lines[1].From = Vector2.new(head_pos.X, head_pos.Y)
+                    skeleton_lines[1].To = Vector2.new(torso_pos.X, torso_pos.Y)
+                    skeleton_lines[1].Visible = true
+
+                    if parts.left_arm then
+                        local left_arm_pos = workspace.CurrentCamera:WorldToViewportPoint(parts.left_arm.Position)
+                        skeleton_lines[2].From = Vector2.new(torso_pos.X, torso_pos.Y)
+                        skeleton_lines[2].To = Vector2.new(left_arm_pos.X, left_arm_pos.Y)
+                        skeleton_lines[2].Visible = true
+                    else
+                        skeleton_lines[2].Visible = false
+                    end
+
+                    if parts.right_arm then
+                        local right_arm_pos = workspace.CurrentCamera:WorldToViewportPoint(parts.right_arm.Position)
+                        skeleton_lines[3].From = Vector2.new(torso_pos.X, torso_pos.Y)
+                        skeleton_lines[3].To = Vector2.new(right_arm_pos.X, right_arm_pos.Y)
+                        skeleton_lines[3].Visible = true
+                    else
+                        skeleton_lines[3].Visible = false
+                    end
+
+                    if parts.left_leg then
+                        local left_leg_pos = workspace.CurrentCamera:WorldToViewportPoint(parts.left_leg.Position)
+                        skeleton_lines[4].From = Vector2.new(torso_pos.X, torso_pos.Y)
+                        skeleton_lines[4].To = Vector2.new(left_leg_pos.X, left_leg_pos.Y)
+                        skeleton_lines[4].Visible = true
+                    else
+                        skeleton_lines[4].Visible = false
+                    end
+
+                    if parts.right_leg then
+                        local right_leg_pos = workspace.CurrentCamera:WorldToViewportPoint(parts.right_leg.Position)
+                        skeleton_lines[5].From = Vector2.new(torso_pos.X, torso_pos.Y)
+                        skeleton_lines[5].To = Vector2.new(right_leg_pos.X, right_leg_pos.Y)
+                        skeleton_lines[5].Visible = true
+                    else
+                        skeleton_lines[5].Visible = false
+                    end
+                end
+            else
+                for _, line in pairs(skeleton_lines) do
+                    line.Visible = false
+                end
+            end
+        else
+            box.Visible = false
+            tracer.Visible = false
+            name_label.Visible = false
+            for _, line in pairs(skeleton_lines) do
+                line.Visible = false
+            end
+            view_line.Visible = false
+        end
+    end
+
+    run_service.RenderStepped:Connect(update_visuals)
+end
+
+function remove_visuals(player)
+    if visual_elements[player] then
+        visual_elements[player].box:Remove()
+        visual_elements[player].tracer:Remove()
+        visual_elements[player].name:Remove()
+        for _, line in pairs(visual_elements[player].skeleton_lines) do
+            line:Remove()
+        end
+        visual_elements[player].view_line:Remove()
+        visual_elements[player] = nil
+    end
+end
+
+function add_visuals(player)
+    player.CharacterAdded:Connect(function()
+        init_visuals(player)
+    end)
+    player.CharacterRemoving:Connect(function()
+        remove_visuals(player)
+    end)
+    if player.Character then
+        init_visuals(player)
+    end
+end
+
+players_service.PlayerAdded:Connect(add_visuals)
+
+for _, player in pairs(players_service:GetPlayers()) do
+    add_visuals(player)
+end
+
+function toggle_visuals(state)
+    visuals_enabled = state
+    if not state then
+        for _, player in pairs(players_service:GetPlayers()) do
+            remove_visuals(player)
+        end
+    else
+        for _, player in pairs(players_service:GetPlayers()) do
+            if player.Character then
+                init_visuals(player)
+            end
+        end
+    end
+end
+
+-- Touch-based aimbot untuk mobile
+local touch_aim_active = false
+local touch_start_position = nil
+local touch_aim_button = nil
+
+function create_touch_controls()
+    -- Tombol aimbot di pojok kanan atas
+    touch_aim_button = Instance.new("TextButton")
+    touch_aim_button.Name = "AimButton"
+    touch_aim_button.Size = UDim2.new(0, 80, 0, 80)
+    touch_aim_button.Position = UDim2.new(1, -90, 0, 10)
+    touch_aim_button.BackgroundColor3 = Color3.fromRGB(0, 120, 255)
+    touch_aim_button.BackgroundTransparency = 0.5
+    touch_aim_button.TextColor3 = Color3.fromRGB(255, 255, 255)
+    touch_aim_button.Text = "AIM"
+    touch_aim_button.TextSize = 16
+    touch_aim_button.BorderSizePixel = 0
+    touch_aim_button.ZIndex = 10
+    
+    local corner = Instance.new("UICorner")
+    corner.CornerRadius = UDim.new(0, 40)
+    corner.Parent = touch_aim_button
+    
+    touch_aim_button.Parent = gui_service:GetGuiInset().Parent or players_service.LocalPlayer:WaitForChild("PlayerGui")
+    
+    touch_aim_button.MouseButton1Down:Connect(function()
+        touch_aim_active = true
+        touch_start_position = user_input_service:GetMouseLocation()
+        aimbot()
+    end)
+    
+    touch_aim_button.MouseButton1Up:Connect(function()
+        touch_aim_active = false
+        locked_target = nil
+    end)
+    
+    touch_aim_button.TouchLongPress:Connect(function()
+        touch_aim_active = true
+        touch_start_position = user_input_service:GetMouseLocation()
+        aimbot()
+    end)
+    
+    touch_aim_button.TouchEnded:Connect(function()
+        touch_aim_active = false
+        locked_target = nil
+    end)
+end
+
+function aimbot()
+    if not aimbot_enabled or not touch_aim_active then
+        return
+    end
+
+    local camera = workspace.CurrentCamera
+
+    if locked_target and aimbot_sticky_aim_enabled then
+        if locked_target.Character and locked_target.Character:FindFirstChild(aimbot_aim_part) then
+            local part = locked_target.Character[aimbot_aim_part]
+            local predicted_position = part.Position
+            if aimbot_prediction_enabled then
+                local velocity = locked_target.Character.HumanoidRootPart.Velocity
+                predicted_position = part.Position + Vector3.new(
+                    velocity.X * aimbot_prediction_strength_x * 0.1,
+                    velocity.Y * aimbot_prediction_strength_y * 0.1,
+                    0
+                )
+            end
+            local screen_pos = camera:WorldToViewportPoint(predicted_position)
+            local target = Vector2.new(screen_pos.X, screen_pos.Y)
+            local screen_center = get_screen_center()
+            local move = target - screen_center
+
+            if aimbot_smoothness_enabled then
+                local move_step = move / (aimbot_smoothness + 1)
+                -- Simulate camera movement for mobile
+                local camera = workspace.CurrentCamera
+                camera.CFrame = camera.CFrame * CFrame.Angles(0, move_step.X/1000, 0) * CFrame.Angles(move_step.Y/1000, 0, 0)
+            else
+                local camera = workspace.CurrentCamera
+                camera.CFrame = camera.CFrame * CFrame.Angles(0, move.X/500, 0) * CFrame.Angles(move.Y/500, 0, 0)
+            end
+            return
+        else
+            locked_target = nil
+        end
+    end
+
+    local closest_player = nil
+    local closest_distance = aimbot_fov_size
+
+    for _, player in pairs(players_service:GetPlayers()) do
+        if player ~= players_service.LocalPlayer and player.Character and player.Character:FindFirstChild(aimbot_aim_part) then
+            local part = player.Character[aimbot_aim_part]
+            local predicted_position = part.Position
+            if aimbot_prediction_enabled then
+                local velocity = player.Character.HumanoidRootPart.Velocity
+                predicted_position = part.Position + Vector3.new(
+                    velocity.X * aimbot_prediction_strength_x * 0.1,
+                    velocity.Y * aimbot_prediction_strength_y * 0.1,
+                    0
+                )
+            end
+            local screen_pos, on_screen = camera:WorldToViewportPoint(predicted_position)
+            if on_screen then
+                local distance = (Vector2.new(screen_pos.X, screen_pos.Y) - get_screen_center()).magnitude
+                if distance < closest_distance then
+                    closest_distance = distance
+                    closest_player = player
+                end
+            end
+        end
+    end
+
+    if closest_player then
+        locked_target = closest_player
+        local part = closest_player.Character[aimbot_aim_part]
+        local predicted_position = part.Position
+        if aimbot_prediction_enabled then
+            local velocity = closest_player.Character.HumanoidRootPart.Velocity
+            predicted_position = part.Position + Vector3.new(
+                velocity.X * aimbot_prediction_strength_x * 0.1,
+                velocity.Y * aimbot_prediction_strength_y * 0.1,
+                0
+            )
+        end
+        local screen_pos = camera:WorldToViewportPoint(predicted_position)
+        local target = Vector2.new(screen_pos.X, screen_pos.Y)
+        local screen_center = get_screen_center()
+        local move = target - screen_center
+
+        if aimbot_smoothness_enabled then
+            local move_step = move / (aimbot_smoothness + 1)
+            -- Simulate camera movement for mobile
+            local camera = workspace.CurrentCamera
+            camera.CFrame = camera.CFrame * CFrame.Angles(0, move_step.X/1000, 0) * CFrame.Angles(move_step.Y/1000, 0, 0)
+        else
+            local camera = workspace.CurrentCamera
+            camera.CFrame = camera.CFrame * CFrame.Angles(0, move.X/500, 0) * CFrame.Angles(move.Y/500, 0, 0)
+        end
+    end
+end
+
+local fov_circle = Drawing.new("Circle")
+fov_circle.Color = Color3.fromRGB(255, 255, 255)
+fov_circle.Thickness = 1
+fov_circle.Transparency = 1
+fov_circle.Filled = false
+
+function update_fov_circle()
+    if show_fov then
+        local screen_center = get_screen_center()
+        fov_circle.Radius = aimbot_fov_size
+        fov_circle.Position = screen_center
+        fov_circle.Visible = true
+    else
+        fov_circle.Visible = false
+    end
+end
+
+run_service.RenderStepped:Connect(update_fov_circle)
+
+-- Touch-based movement controls
+local touch_move_button = nil
+local move_touch_id = nil
+local move_active = false
+local move_direction = Vector2.new(0, 0)
+
+function create_movement_controls()
+    -- Joystick virtual di pojok kiri bawah
+    touch_move_button = Instance.new("Frame")
+    touch_move_button.Name = "MoveJoystick"
+    touch_move_button.Size = UDim2.new(0, 120, 0, 120)
+    touch_move_button.Position = UDim2.new(0, 20, 1, -140)
+    touch_move_button.BackgroundColor3 = Color3.fromRGB(50, 50, 50)
+    touch_move_button.BackgroundTransparency = 0.7
+    touch_move_button.BorderSizePixel = 0
+    touch_move_button.ZIndex = 10
+    
+    local corner = Instance.new("UICorner")
+    corner.CornerRadius = UDim.new(0, 60)
+    corner.Parent = touch_move_button
+    
+    local thumb = Instance.new("Frame")
+    thumb.Name = "Thumb"
+    thumb.Size = UDim2.new(0, 40, 0, 40)
+    thumb.Position = UDim2.new(0.5, -20, 0.5, -20)
+    thumb.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
+    thumb.BackgroundTransparency = 0.5
+    thumb.BorderSizePixel = 0
+    thumb.ZIndex = 11
+    
+    local thumb_corner = Instance.new("UICorner")
+    thumb_corner.CornerRadius = UDim.new(0, 20)
+    thumb_corner.Parent = thumb
+    
+    thumb.Parent = touch_move_button
+    touch_move_button.Parent = gui_service:GetGuiInset().Parent or players_service.LocalPlayer:WaitForChild("PlayerGui")
+    
+    -- Touch events for movement
+    touch_move_button.InputBegan:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.Touch and not move_active then
+            move_active = true
+            move_touch_id = input.UserInputState
+            update_movement(input.Position)
+        end
+    end)
+    
+    touch_move_button.InputChanged:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.Touch and input.UserInputState == move_touch_id then
+            update_movement(input.Position)
+        end
+    end)
+    
+    touch_move_button.InputEnded:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.Touch and input.UserInputState == move_touch_id then
+            move_active = false
+            move_direction = Vector2.new(0, 0)
+            thumb.Position = UDim2.new(0.5, -20, 0.5, -20)
+        end
+    end)
+end
+
+function update_movement(touch_position)
+    if not move_active then return end
+    
+    local joystick_center = Vector2.new(
+        touch_move_button.AbsolutePosition.X + touch_move_button.AbsoluteSize.X / 2,
+        touch_move_button.AbsolutePosition.Y + touch_move_button.AbsoluteSize.Y / 2
+    )
+    
+    local relative_pos = Vector2.new(
+        touch_position.X - joystick_center.X,
+        touch_position.Y - joystick_center.Y
+    )
+    
+    local max_distance = touch_move_button.AbsoluteSize.X / 2 - 20
+    local distance = math.min(relative_pos.Magnitude, max_distance)
+    
+    if distance > 10 then
+        move_direction = relative_pos.Unit * (distance / max_distance)
+        
+        -- Update thumb position
+        local thumb_pos = Vector2.new(
+            joystick_center.X + move_direction.X * max_distance,
+            joystick_center.Y + move_direction.Y * max_distance
+        )
+        
+        thumb.Position = UDim2.new(
+            0, thumb_pos.X - touch_move_button.AbsolutePosition.X - 20,
+            0, thumb_pos.Y - touch_move_button.AbsolutePosition.Y - 20
+        )
+    else
+        move_direction = Vector2.new(0, 0)
+        thumb.Position = UDim2.new(0.5, -20, 0.5, -20)
+    end
+end
+
+-- Mobile-friendly UI dengan ScreenGui
+function create_mobile_ui()
+    local screen_gui = Instance.new("ScreenGui")
+    screen_gui.Name = "DisruptMobileUI"
+    screen_gui.ResetOnSpawn = false
+    screen_gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+    
+    -- Toggle visuals button
+    local visuals_button = Instance.new("TextButton")
+    visuals_button.Name = "VisualsToggle"
+    visuals_button.Size = UDim2.new(0, 100, 0, 40)
+    visuals_button.Position = UDim2.new(0, 10, 0, 10)
+    visuals_button.BackgroundColor3 = Color3.fromRGB(60, 60, 60)
+    visuals_button.TextColor3 = Color3.fromRGB(255, 255, 255)
+    visuals_button.Text = "Visuals: OFF"
+    visuals_button.TextSize = 14
+    visuals_button.BorderSizePixel = 0
+    
+    local visuals_corner = Instance.new("UICorner")
+    visuals_corner.CornerRadius = UDim.new(0, 8)
+    visuals_corner.Parent = visuals_button
+    
+    visuals_button.MouseButton1Click:Connect(function()
+        visuals_enabled = not visuals_enabled
+        toggle_visuals(visuals_enabled)
+        visuals_button.Text = "Visuals: " .. (visuals_enabled and "ON" or "OFF")
+    end)
+    
+    visuals_button.Parent = screen_gui
+    
+    -- Aimbot toggle button
+    local aimbot_button = Instance.new("TextButton")
+    aimbot_button.Name = "AimbotToggle"
+    aimbot_button.Size = UDim2.new(0, 100, 0, 40)
+    aimbot_button.Position = UDim2.new(0, 120, 0, 10)
+    aimbot_button.BackgroundColor3 = Color3.fromRGB(60, 60, 60)
+    aimbot_button.TextColor3 = Color3.fromRGB(255, 255, 255)
+    aimbot_button.Text = "Aimbot: OFF"
+    aimbot_button.TextSize = 14
+    aimbot_button.BorderSizePixel = 0
+    
+    local aimbot_corner = Instance.new("UICorner")
+    aimbot_corner.CornerRadius = UDim.new(0, 8)
+    aimbot_corner.Parent = aimbot_button
+    
+    aimbot_button.MouseButton1Click:Connect(function()
+        aimbot_enabled = not aimbot_enabled
+        aimbot_button.Text = "Aimbot: " .. (aimbot_enabled and "ON" or "OFF")
+    end)
+    
+    aimbot_button.Parent = screen_gui
+    
+    -- FOV toggle button
+    local fov_button = Instance.new("TextButton")
+    fov_button.Name = "FovToggle"
+    fov_button.Size = UDim2.new(0, 80, 0, 40)
+    fov_button.Position = UDim2.new(0, 230, 0, 10)
+    fov_button.BackgroundColor3 = Color3.fromRGB(60, 60, 60)
+    fov_button.TextColor3 = Color3.fromRGB(255, 255, 255)
+    fov_button.Text = "FOV: OFF"
+    fov_button.TextSize = 14
+    fov_button.BorderSizePixel = 0
+    
+    local fov_corner = Instance.new("UICorner")
+    fov_corner.CornerRadius = UDim.new(0, 8)
+    fov_corner.Parent = fov_button
+    
+    fov_button.MouseButton1Click:Connect(function()
+        show_fov = not show_fov
+        fov_button.Text = "FOV: " .. (show_fov and "ON" or "OFF")
+    end)
+    
+    fov_button.Parent = screen_gui
+    
+    -- Menu button untuk pengaturan tambahan
+    local menu_button = Instance.new("TextButton")
+    menu_button.Name = "MenuButton"
+    menu_button.Size = UDim2.new(0, 60, 0, 40)
+    menu_button.Position = UDim2.new(1, -70, 0, 60)
+    menu_button.BackgroundColor3 = Color3.fromRGB(0, 120, 255)
+    menu_button.TextColor3 = Color3.fromRGB(255, 255, 255)
+    menu_button.Text = "MENU"
+    menu_button.TextSize = 14
+    menu_button.BorderSizePixel = 0
+    
+    local menu_corner = Instance.new("UICorner")
+    menu_corner.CornerRadius = UDim.new(0, 8)
+    menu_corner.Parent = menu_button
+    
+    -- Menu panel (disembunyikan awalnya)
+    local menu_panel = Instance.new("Frame")
+    menu_panel.Name = "MenuPanel"
+    menu_panel.Size = UDim2.new(0, 200, 0, 300)
+    menu_panel.Position = UDim2.new(1, -210, 0, 110)
+    menu_panel.BackgroundColor3 = Color3.fromRGB(40, 40, 40)
+    menu_panel.BackgroundTransparency = 0.2
+    menu_panel.BorderSizePixel = 0
+    menu_panel.Visible = false
+    
+    local panel_corner = Instance.new("UICorner")
+    panel_corner.CornerRadius = UDim.new(0, 8)
+    panel_corner.Parent = menu_panel
+    
+    -- Toggle menu visibility
+    menu_button.MouseButton1Click:Connect(function()
+        menu_panel.Visible = not menu_panel.Visible
+    end)
+    
+    -- Add options to menu
+    local options = {
+        {name = "Boxes", value = show_boxes_enabled, callback = function(v) show_boxes_enabled = v end},
+        {name = "Tracers", value = show_tracers_enabled, callback = function(v) show_tracers_enabled = v end},
+        {name = "Names", value = show_names_enabled, callback = function(v) show_names_enabled = v end},
+        {name = "Skeleton", value = show_skeleton_enabled, callback = function(v) show_skeleton_enabled = v end},
+        {name = "View Line", value = show_view_line_enabled, callback = function(v) show_view_line_enabled = v end},
+        {name = "Prediction", value = aimbot_prediction_enabled, callback = function(v) aimbot_prediction_enabled = v end},
+        {name = "Sticky Aim", value = aimbot_sticky_aim_enabled, callback = function(v) aimbot_sticky_aim_enabled = v end},
+        {name = "Smooth Aim", value = aimbot_smoothness_enabled, callback = function(v) aimbot_smoothness_enabled = v end}
+    }
+    
+    for i, option in ipairs(options) do
+        local y_pos = 10 + (i-1) * 35
+        
+        local label = Instance.new("TextLabel")
+        label.Size = UDim2.new(0, 120, 0, 30)
+        label.Position = UDim2.new(0, 10, 0, y_pos)
+        label.BackgroundTransparency = 1
+        label.Text = option.name
+        label.TextColor3 = Color3.fromRGB(255, 255, 255)
+        label.TextSize = 14
+        label.TextXAlignment = Enum.TextXAlignment.Left
+        label.Parent = menu_panel
+        
+        local toggle = Instance.new("TextButton")
+        toggle.Size = UDim2.new(0, 50, 0, 30)
+        toggle.Position = UDim2.new(0, 140, 0, y_pos)
+        toggle.BackgroundColor3 = option.value and Color3.fromRGB(0, 200, 0) or Color3.fromRGB(200, 0, 0)
+        toggle.Text = option.value and "ON" or "OFF"
+        toggle.TextColor3 = Color3.fromRGB(255, 255, 255)
+        toggle.TextSize = 14
+        toggle.BorderSizePixel = 0
+        
+        local toggle_corner = Instance.new("UICorner")
+        toggle_corner.CornerRadius = UDim.new(0, 8)
+        toggle_corner.Parent = toggle
+        
+        toggle.MouseButton1Click:Connect(function()
+            local new_value = not option.value
+            option.value = new_value
+            option.callback(new_value)
+            toggle.BackgroundColor3 = new_value and Color3.fromRGB(0, 200, 0) or Color3.fromRGB(200, 0, 0)
+            toggle.Text = new_value and "ON" or "OFF"
+        end)
+        
+        toggle.Parent = menu_panel
+    end
+    
+    menu_panel.Parent = screen_gui
+    menu_button.Parent = screen_gui
+    screen_gui.Parent = players_service.LocalPlayer:WaitForChild("PlayerGui")
+end
+
+-- Inisialisasi controls untuk mobile
+if is_mobile() then
+    create_touch_controls()
+    create_movement_controls()
+    create_mobile_ui()
+    
+    -- Handle movement
+    run_service.Heartbeat:Connect(function()
+        if move_active and players_service.LocalPlayer.Character then
+            local humanoid = players_service.LocalPlayer.Character:FindFirstChild("Humanoid")
+            local root_part = players_service.LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
+            
+            if humanoid and root_part then
+                -- Calculate movement direction based on joystick input
+                local move_direction_3d = Vector3.new(
+                    move_direction.X, 
+                    0, 
+                    move_direction.Y
+                )
+                
+                -- Apply movement
+                humanoid:Move(move_direction_3d * humanoid.WalkSpeed)
+            end
+        end
+    end)
+end
+
+-- Save/load config functions
+function save_config(path)
+    local config = {
+        visuals_enabled = visuals_enabled,
+        show_boxes_enabled = show_boxes_enabled,
+        show_tracers_enabled = show_tracers_enabled,
+        show_names_enabled = show_names_enabled,
+        show_skeleton_enabled = show_skeleton_enabled,
+        show_view_line_enabled = show_view_line_enabled,
+        aimbot_enabled = aimbot_enabled,
+        aimbot_fov_size = aimbot_fov_size,
+        aimbot_aim_part = aimbot_aim_part,
+        aimbot_smoothness = aimbot_smoothness,
+        show_fov = show_fov,
+        aimbot_keybind = tostring(aimbot_keybind),
+        aimbot_smoothness_enabled = aimbot_smoothness_enabled,
+        aimbot_prediction_enabled = aimbot_prediction_enabled,
+        aimbot_prediction_strength_x = aimbot_prediction_strength_x,
+        aimbot_prediction_strength_y = aimbot_prediction_strength_y,
+        aimbot_sticky_aim_enabled = aimbot_sticky_aim_enabled
+    }
+    
+    local config_string = http_service:JSONEncode(config)
+    if writefile then
+        writefile(path, config_string)
+    end
+end
+
+function load_config(path)
+    if readfile and isfile and isfile(path) then
+        local config_string = readfile(path)
+        local config = http_service:JSONDecode(config_string)
+        
+        visuals_enabled = config.visuals_enabled
+        show_boxes_enabled = config.show_boxes_enabled
+        show_tracers_enabled = config.show_tracers_enabled
+        show_names_enabled = config.show_names_enabled
+        show_skeleton_enabled = config.show_skeleton_enabled
+        show_view_line_enabled = config.show_view_line_enabled
+        aimbot_enabled = config.aimbot_enabled
+        aimbot_fov_size = config.aimbot_fov_size
+        aimbot_aim_part = config.aimbot_aim_part
+        aimbot_smoothness = config.aimbot_smoothness
+        show_fov = config.show_fov
+        aimbot_keybind = config.aimbot_keybind
+        aimbot_smoothness_enabled = config.aimbot_smoothness_enabled
+        aimbot_prediction_enabled = config.aimbot_prediction_enabled
+        aimbot_prediction_strength_x = config.aimbot_prediction_strength_x
+        aimbot_prediction_strength_y = config.aimbot_prediction_strength_y
+        aimbot_sticky_aim_enabled = config.aimbot_sticky_aim_enabled
+        
+        toggle_visuals(visuals_enabled)
+    end
+end
+
+-- Noclip function untuk mobile
+local noclip_enabled = false
+local noclip_connection = nil
+
+function enable_noclip()
+    if noclip_connection then
+        noclip_connection:Disconnect()
+        noclip_connection = nil
+    end
+    
+    noclip_connection = run_service.Stepped:Connect(function()
+        if noclip_enabled and players_service.LocalPlayer.Character then
+            for _, part in ipairs(players_service.LocalPlayer.Character:GetDescendants()) do
+                if part:IsA("BasePart") and part.CanCollide then
+                    part.CanCollide = false
+                end
+            end
+        end
+    end)
+end
+
+-- Toggle noclip button untuk mobile UI
+if is_mobile() then
+    local noclip_button = Instance.new("TextButton")
+    noclip_button.Name = "NoclipToggle"
+    noclip_button.Size = UDim2.new(0, 100, 0, 40)
+    noclip_button.Position = UDim2.new(0, 10, 0, 60)
+    noclip_button.BackgroundColor3 = Color3.fromRGB(60, 60, 60)
+    noclip_button.TextColor3 = Color3.fromRGB(255, 255, 255)
+    noclip_button.Text = "Noclip: OFF"
+    noclip_button.TextSize = 14
+    noclip_button.BorderSizePixel = 0
+    
+    local noclip_corner = Instance.new("UICorner")
+    noclip_corner.CornerRadius = UDim.new(0, 8)
+    noclip_corner.Parent = noclip_button
+    
+    noclip_button.MouseButton1Click:Connect(function()
+        noclip_enabled = not noclip_enabled
+        noclip_button.Text = "Noclip: " .. (noclip_enabled and "ON" or "OFF")
+        
+        if noclip_enabled then
+            enable_noclip()
+        elseif noclip_connection then
+            noclip_connection:Disconnect()
+            noclip_connection = nil
+        end
+    end)
+    
+    noclip_button.Parent = players_service.LocalPlayer:WaitForChild("PlayerGui"):FindFirstChild("DisruptMobileUI")
+end
+
+-- Teleport function untuk mobile
+function loop_behind(target_player)
+    teleporting = true
+    local player = players_service.LocalPlayer
+
+    while teleporting and target_player and target_player.Character do
+        local target_character = target_player.Character
+        local target_humanoid_root_part = target_character:FindFirstChild("HumanoidRootPart")
+        local player_character = player.Character
+        local player_humanoid_root_part = player_character and player_character:FindFirstChild("HumanoidRootPart")
+
+        if player_humanoid_root_part and target_humanoid_root_part then
+            local target_cframe = target_humanoid_root_part.CFrame
+            local target_look_vector = target_cframe.LookVector
+            local target_position = target_cframe.Position
+            local new_position = target_position - (target_look_vector * tp_behind_offset) + Vector3.new(0, tp_behind_height, 0)
+            player_humanoid_root_part.CFrame = CFrame.new(new_position, new_position + target_look_vector)
+        end
+
+        wait(0.1)
+    end
+end
+
+-- Teleport UI untuk mobile
+if is_mobile() then
+    local teleport_button = Instance.new("TextButton")
+    teleport_button.Name = "TeleportButton"
+    teleport_button.Size = UDim2.new(0, 120, 0, 40)
+    teleport_button.Position = UDim2.new(0, 130, 0, 60)
+    teleport_button.BackgroundColor3 = Color3.fromRGB(60, 60, 60)
+    teleport_button.TextColor3 = Color3.fromRGB(255, 255, 255)
+    teleport_button.Text = "TP to Player"
+    teleport_button.TextSize = 14
+    teleport_button.BorderSizePixel = 0
+    
+    local teleport_corner = Instance.new("UICorner")
+    teleport_corner.CornerRadius = UDim.new(0, 8)
+    teleport_corner.Parent = teleport_button
+    
+    local teleport_target = Instance.new("TextBox")
+    teleport_target.Name = "TeleportTarget"
+    teleport_target.Size = UDim2.new(0, 100, 0, 30)
+    teleport_target.Position = UDim2.new(0, 10, 0, 105)
+    teleport_target.BackgroundColor3 = Color3.fromRGB(40, 40, 40)
+    teleport_target.TextColor3 = Color3.fromRGB(255, 255, 255)
+    teleport_target.Text = "PlayerName"
+    teleport_target.TextSize = 14
+    teleport_target.BorderSizePixel = 0
+    
+    local target_corner = Instance.new("UICorner")
+    target_corner.CornerRadius = UDim.new(0, 8)
+    target_corner.Parent = teleport_target
+    
+    teleport_button.MouseButton1Click:Connect(function()
+        local target_name = teleport_target.Text
+        for _, player in ipairs(players_service:GetPlayers()) do
+            if player.Name:lower():find(target_name:lower()) or player.DisplayName:lower():find(target_name:lower()) then
+                selected_player = player
+                loop_behind(player)
+                break
+            end
+        end
+    end)
+    
+    local stop_tp_button = Instance.new("TextButton")
+    stop_tp_button.Name = "StopTeleportButton"
+    stop_tp_button.Size = UDim2.new(0, 100, 0, 30)
+    stop_tp_button.Position = UDim2.new(0, 120, 0, 105)
+    stop_tp_button.BackgroundColor3 = Color3.fromRGB(200, 0, 0)
+    stop_tp_button.TextColor3 = Color3.fromRGB(255, 255, 255)
+    stop_tp_button.Text = "Stop TP"
+    stop_tp_button.TextSize = 14
+    stop_tp_button.BorderSizePixel = 0
+    
+    local stop_corner = Instance.new("UICorner")
+    stop_corner.CornerRadius = UDim.new(0, 8)
+    stop_corner.Parent = stop_tp_button
+    
+    stop_tp_button.MouseButton1Click:Connect(function()
+        teleporting = false
+    end)
+    
+    teleport_button.Parent = players_service.LocalPlayer:WaitForChild("PlayerGui"):FindFirstChild("DisruptMobileUI")
+    teleport_target.Parent = players_service.LocalPlayer:WaitForChild("PlayerGui"):FindFirstChild("DisruptMobileUI")
+    stop_tp_button.Parent = players_service.LocalPlayer:WaitForChild("PlayerGui"):FindFirstChild("DisruptMobileUI")
+end
+
+-- Speed modifier untuk mobile
+if is_mobile() then
+    local speed_button = Instance.new("TextButton")
+    speed_button.Name = "SpeedToggle"
+    speed_button.Size = UDim2.new(0, 100, 0, 40)
+    speed_button.Position = UDim2.new(0, 260, 0, 60)
+    speed_button.BackgroundColor3 = Color3.fromRGB(60, 60, 60)
+    speed_button.TextColor3 = Color3.fromRGB(255, 255, 255)
+    speed_button.Text = "Speed: OFF"
+    speed_button.TextSize = 14
+    speed_button.BorderSizePixel = 0
+    
+    local speed_corner = Instance.new("UICorner")
+    speed_corner.CornerRadius = UDim.new(0, 8)
+    speed_corner.Parent = speed_button
+    
+    local speed_slider = Instance.new("TextButton")
+    speed_slider.Name = "SpeedSlider"
+    speed_slider.Size = UDim2.new(0, 30, 0, 100)
+    speed_slider.Position = UDim2.new(0, 370, 0, 60)
+    speed_slider.BackgroundColor3 = Color3.fromRGB(80, 80, 80)
+    speed_slider.TextColor3 = Color3.fromRGB(255, 255, 255)
+    speed_slider.Text = ""
+    speed_slider.BorderSizePixel = 0
+    
+    local slider_corner = Instance.new("UICorner")
+    slider_corner.CornerRadius = UDim.new(0, 8)
+    slider_corner.Parent = speed_slider
+    
+    local speed_indicator = Instance.new("Frame")
+    speed_indicator.Name = "SpeedIndicator"
+    speed_indicator.Size = UDim2.new(1, 0, 0.5, 0)
+    speed_indicator.Position = UDim2.new(0, 0, 0.5, 0)
+    speed_indicator.BackgroundColor3 = Color3.fromRGB(0, 200, 0)
+    speed_indicator.BorderSizePixel = 0
+    
+    local indicator_corner = Instance.new("UICorner")
+    indicator_corner.CornerRadius = UDim.new(0, 8)
+    indicator_corner.Parent = speed_indicator
+    
+    speed_indicator.Parent = speed_slider
+    
+    speed_button.MouseButton1Click:Connect(function()
+        speed_modifier_enabled = not speed_modifier_enabled
+        speed_button.Text = "Speed: " .. (speed_modifier_enabled and "ON" or "OFF")
+    end)
+    
+    -- Handle speed slider touch
+    speed_slider.InputBegan:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.Touch then
+            local touch_y = input.Position.Y
+            local update_speed
+            
+            update_speed = function(input)
+                if input.UserInputType == Enum.UserInputType.Touch then
+                    local slider_min = speed_slider.AbsolutePosition.Y
+                    local slider_max = slider_min + speed_slider.AbsoluteSize.Y
+                    local touch_pos = math.clamp(input.Position.Y, slider_min, slider_max)
+                    
+                    local ratio = 1 - ((touch_pos - slider_min) / (slider_max - slider_min))
+                    speed_multiplier = ratio * 0.7
+                    
+                    speed_indicator.Size = UDim2.new(1, 0, ratio, 0)
+                    speed_indicator.Position = UDim2.new(0, 0, 1 - ratio, 0)
+                end
+            end
+            
+            update_speed(input)
+            
+            local connection
+            connection = input.Changed:Connect(function()
+                if input.UserInputState == Enum.UserInputState.End then
+                    connection:Disconnect()
+                else
+                    update_speed(input)
+                end
+            end)
+        end
+    end)
+    
+    -- Apply speed modifier
+    run_service.Heartbeat:Connect(function()
+        if speed_modifier_enabled and players_service.LocalPlayer.Character then
+            local humanoid = players_service.LocalPlayer.Character:FindFirstChild("Humanoid")
+            local root_part = players_service.LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
+            
+            if humanoid and root_part then
+                humanoid.WalkSpeed = 16 + (speed_multiplier * 50)
+            end
+        elseif players_service.LocalPlayer.Character then
+            local humanoid = players_service.LocalPlayer.Character:FindFirstChild("Humanoid")
+            if humanoid then
+                humanoid.WalkSpeed = 16
+            end
+        end
+    end)
+    
+    speed_button.Parent = players_service.LocalPlayer:WaitForChild("PlayerGui"):FindFirstChild("DisruptMobileUI")
+    speed_slider.Parent = players_service.LocalPlayer:WaitForChild("PlayerGui"):FindFirstChild("DisruptMobileUI")
+end
+
+-- Notifikasi bahwa script telah berhasil dimuat
+if is_mobile() then
+    local notification = Instance.new("TextLabel")
+    notification.Size = UDim2.new(0, 300, 0, 50)
+    notification.Position = UDim2.new(0.5, -150, 0.5, -25)
+    notification.BackgroundColor3 = Color3.fromRGB(40, 40, 40)
+    notification.TextColor3 = Color3.fromRGB(255, 255, 255)
+    notification.Text = "Disrupt Mobile v1.0 Loaded!"
+    notification.TextSize = 20
+    notification.BorderSizePixel = 0
+    
+    local notif_corner = Instance.new("UICorner")
+    notif_corner.CornerRadius = UDim.new(0, 8)
+    notif_corner.Parent = notification
+    
+    notification.Parent = players_service.LocalPlayer:WaitForChild("PlayerGui"):FindFirstChild("DisruptMobileUI")
+    
+    -- Hilangkan notifikasi setelah 3 detik
+    delay(3, function()
+        if notification then
+            notification:Destroy()
+        end
+    end)
+end
